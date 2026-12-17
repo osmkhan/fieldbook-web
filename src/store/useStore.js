@@ -107,28 +107,36 @@ export const useStore = create((set, get) => ({
    */
   saveObservation: async ({ plot_id, trait_id, value, readings = null, status = 'recorded', notes = '', date }) => {
     const on = date ?? today()
-    const existing = await db.observations
-      .where('[plot_id+trait_id+observed_on]').equals([plot_id, trait_id, on])
-      .first()
-
     const isEmpty = status === 'recorded' && (value === '' || value == null) &&
                     (!readings || readings.length === 0)
+    const row = { plot_id, trait_id, value: String(value ?? ''), readings, status, notes, observed_on: on }
 
-    // Clearing a value deletes the row rather than storing a blank observation.
-    if (isEmpty) {
-      if (existing) await db.observations.delete(existing.id)
+    // Look up and write inside ONE read-write transaction. Collect saves on every
+    // keystroke and every "+" tap; as separate steps, a second quick save could
+    // look before the first had written, miss the row, and insert a duplicate
+    // for the same plot/trait/day. IndexedDB runs overlapping read-write
+    // transactions one after another, so each save now sees the previous one.
+    const { existing, obs } = await db.transaction('rw', db.observations, async () => {
+      const existing = await db.observations
+        .where('[plot_id+trait_id+observed_on]').equals([plot_id, trait_id, on])
+        .first()
+
+      // Clearing a value deletes the row rather than storing a blank observation.
+      if (isEmpty) {
+        if (existing) await db.observations.delete(existing.id)
+        return { existing, obs: null }
+      }
+      if (existing) {
+        await db.observations.update(existing.id, row)
+        return { existing, obs: { ...existing, ...row } }
+      }
+      const id = await db.observations.add(row)
+      return { existing, obs: { ...row, id } }
+    })
+
+    if (!obs) {
       set(s => ({ observations: s.observations.filter(o => o.id !== existing?.id) }))
       return null
-    }
-
-    const row = { plot_id, trait_id, value: String(value ?? ''), readings, status, notes, observed_on: on }
-    let obs
-    if (existing) {
-      await db.observations.update(existing.id, row)
-      obs = { ...existing, ...row }
-    } else {
-      const id = await db.observations.add(row)
-      obs = await db.observations.get(id)
     }
     set(s => ({ observations: [...s.observations.filter(o => o.id !== obs.id), obs] }))
     return obs
