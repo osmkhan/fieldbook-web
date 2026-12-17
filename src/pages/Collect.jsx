@@ -26,6 +26,10 @@ export default function Collect() {
 
   useEffect(() => { loadPlots(tid) }, [tid])
 
+  // Each plot opens at its first trait. <body> is the scroll container (see
+  // index.css) and would otherwise keep the previous plot's scroll position.
+  useEffect(() => { document.body.scrollTo(0, 0) }, [plotIdx])
+
   const trialPlots = useMemo(
     () => plots.filter(p => p.trial_id === tid)
                .sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id)),

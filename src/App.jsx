@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 // HashRouter, not BrowserRouter: this ships as static files to a subpath and is
 // reopened offline from the home screen. Hash routes need no server rewrites,
 // no 404 fallback, and survive being served from any directory.
-import { HashRouter, Routes, Route } from 'react-router-dom'
+import { HashRouter, Routes, Route, useLocation } from 'react-router-dom'
 import { useStore } from './store/useStore'
 import Home from './pages/Home'
 import TrialDetail from './pages/TrialDetail'
@@ -14,6 +14,15 @@ import Export from './pages/Export'
 import MapView from './pages/MapView'
 import Analysis from './pages/Analysis'
 import Session from './pages/Session'
+
+// Every screen opens at the top. index.css makes <body> the scroll container
+// (html is overflow: hidden), so neither the browser nor window.scrollTo resets
+// it between routes — a screen would open wherever the previous one was left.
+function ScrollToTop() {
+  const { pathname } = useLocation()
+  useEffect(() => { document.body.scrollTo(0, 0) }, [pathname])
+  return null
+}
 
 export default function App() {
   // Load trials + traits once, at the top. Every page needs them, and an
@@ -34,6 +43,7 @@ export default function App() {
 
   return (
     <HashRouter>
+      <ScrollToTop />
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/trial/:id" element={<TrialDetail />} />
