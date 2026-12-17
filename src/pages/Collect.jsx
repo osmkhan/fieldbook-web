@@ -22,6 +22,7 @@ export default function Collect() {
   const [plotIdx, setPlotIdx] = useState(0)
   const [values, setValues] = useState({})     // traitId -> { value, readings, status }
   const [previous, setPrevious] = useState({}) // traitId -> last observation from an earlier date
+  const [loadedFor, setLoadedFor] = useState(null) // plot id that `values` / `previous` belong to
   const [doneCount, setDoneCount] = useState(0)
 
   useEffect(() => { loadPlots(tid) }, [tid])
@@ -59,6 +60,7 @@ export default function Collect() {
       }
       setValues(cur)
       setPrevious(prev)
+      setLoadedFor(plot.id)
     })()
     return () => { cancelled = true }
   }, [plot?.id, params.get('traits')])
@@ -100,6 +102,12 @@ export default function Collect() {
   const isLast = plotIdx === trialPlots.length - 1
   const pct = trialPlots.length ? Math.round((doneCount / trialPlots.length) * 100) : 0
 
+  // Inputs wait until this plot's saved values have loaded. Right after "Next
+  // plot", `values` still holds the previous plot's entries, and the load would
+  // overwrite anything entered before it finished — a quick first reading was
+  // lost, or saved on top of the previous plot's readings.
+  const ready = loadedFor === plot.id
+
   return (
     <div className="min-h-[100svh] flex flex-col bg-gray-50">
       {/* Header — plot identity is the biggest thing on screen */}
@@ -128,16 +136,21 @@ export default function Collect() {
         <p className="text-[11px] text-green-200 mt-1">{doneCount} of {trialPlots.length} plots done today</p>
       </header>
 
-      <main className="flex-1 overflow-y-auto px-3 py-3 space-y-3 pb-4">
-        {sessionTraits.map(trait => (
-          <TraitCard
-            key={trait.id}
-            trait={trait}
-            state={values[trait.id]}
-            previous={previous[trait.id]}
-            onChange={patch => save(trait, patch)}
-          />
-        ))}
+      <main className="flex-1 overflow-y-auto px-3 py-3 pb-4">
+        {/* A disabled fieldset disables every input and button inside it. */}
+        <fieldset disabled={!ready} className="space-y-3 min-w-0">
+          {sessionTraits.map(trait => (
+            <TraitCard
+              // Keyed per plot too, so a number typed but not yet added with "+"
+              // is cleared on "Next plot" instead of carrying over to the next plot.
+              key={`${plot.id}:${trait.id}`}
+              trait={trait}
+              state={ready ? values[trait.id] : undefined}
+              previous={ready ? previous[trait.id] : undefined}
+              onChange={patch => save(trait, patch)}
+            />
+          ))}
+        </fieldset>
       </main>
 
       {/* Navigation — thumb zone */}
