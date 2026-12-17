@@ -39,7 +39,15 @@ npm install
 npm run dev
 ```
 
-Build: `npm run build` (output in `dist/`, deployed to the `gh-pages` branch).
+Build: `npm run build` (output in `dist/`).
+
+## Deploying
+
+Every push to `main`, including merging a pull request, rebuilds the app and
+publishes it to the `gh-pages` branch, which GitHub Pages serves at the link
+above. It's live a minute or two later. The steps are in
+`.github/workflows/deploy.yml`; to redeploy without a new commit, use **Run
+workflow** on the repo's Actions tab.
 
 ## Stack
 

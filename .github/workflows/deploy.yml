@@ -1,0 +1,55 @@
+# Publishes the app to https://osmkhan.github.io/fieldbook-web/ on every push to
+# main, which includes merging a pull request. It can also be run by hand from
+# the Actions tab ("Run workflow").
+#
+# How the site is served: GitHub Pages publishes the gh-pages branch
+# (Settings → Pages → "Deploy from a branch"). This workflow builds the app,
+# replaces gh-pages with the new build, then asks Pages to publish it. That last
+# step is needed because pushes made with the workflow's own token don't start
+# a Pages build by themselves.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push the gh-pages branch
+  pages: write      # ask GitHub Pages to publish it
+
+concurrency:        # one deploy at a time; a newer push replaces one still waiting
+  group: deploy-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Replace the gh-pages branch with the new build
+        working-directory: dist
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          touch .nojekyll   # serve the files as they are, without Jekyll
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Deploy ${GITHUB_SHA::7} from main"
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+
+      - name: Ask GitHub Pages to publish it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds"
