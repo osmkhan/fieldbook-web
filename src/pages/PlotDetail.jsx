@@ -1,191 +1,149 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore'
-import { STAGE_LABELS } from '../db/cornTraits'
+import { db, plotsWithValues } from '../db/index'
+import { FIELDS } from '../db/fields'
+import { fmtDate } from '../lib/calc'
 import Layout from '../components/Layout'
 import Modal from '../components/Modal'
-import TraitInput from '../components/TraitInput'
 
-function calcAutoValue(trait, obsMap) {
-  const get = (name) => obsMap[name]?.value
-
-  if (trait.auto_calc === 'days_from_planting_to_tasseling') {
-    const p = get('Planting Date'), t = get('Tasseling Date')
-    if (p && t) return String(Math.round((new Date(t) - new Date(p)) / 86400000))
-  }
-  if (trait.auto_calc === 'days_from_planting_to_silking') {
-    const p = get('Planting Date'), s = get('Silking Date')
-    if (p && s) return String(Math.round((new Date(s) - new Date(p)) / 86400000))
-  }
-  if (trait.auto_calc === 'anthesis_silking_interval') {
-    const a = get('Anthesis Date'), s = get('Silking Date')
-    if (a && s) return String(Math.round((new Date(s) - new Date(a)) / 86400000))
-  }
-  if (trait.auto_calc === 'yield_t_ha') {
-    const yieldKg = parseFloat(get('Final Yield per Plot'))
-    const plot = obsMap.__plot
-    const area = parseFloat(plot?.area_acres)
-    if (!isNaN(yieldKg) && !isNaN(area) && area > 0) {
-      const ha = area * 0.404686
-      return (yieldKg / 1000 / ha).toFixed(2)
-    }
-  }
-  return null
-}
-
+/** One plot: what's been recorded, what the app worked out from it. */
 export default function PlotDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const plotId = parseInt(id)
-  const { plots, traits, observations, loadObservations, upsertObservation, trialTraits, loadTrialTraits } = useStore()
-  const [editTrait, setEditTrait] = useState(null)
-  const [editValue, setEditValue] = useState('')
-
-  const plot = plots.find(p => p.id === plotId)
+  const { trials, traits, updatePlot, deletePlot } = useStore()
+  const [plot, setPlot] = useState(undefined)
+  const [editing, setEditing] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [version, setVersion] = useState(0)   // bump to reload after a change
 
   useEffect(() => {
-    loadObservations(plotId)
-    if (plot) loadTrialTraits(plot.trial_id)
-  }, [plotId, plot?.trial_id])
+    let cancelled = false
+    ;(async () => {
+      const row = await db.plots.get(plotId)
+      const trial = row && trials.find(t => t.id === row.trial_id)
+      const all = trial ? await plotsWithValues(trial) : []
+      if (!cancelled) setPlot(all.find(p => p.id === plotId) ?? null)
+    })()
+    return () => { cancelled = true }
+  }, [plotId, trials, version])
 
-  if (!plot) return (
-    <Layout back={() => navigate(-1)} title="Plot">
-      <div className="p-4 text-gray-500">Plot not found.</div>
-    </Layout>
-  )
-
-  const activeTraits = traits.filter(t => trialTraits.includes(t.id))
-  const obsMap = {}
-  observations.forEach(o => {
-    const t = traits.find(tr => tr.id === o.trait_id)
-    if (t) obsMap[t.name] = o
-  })
-  obsMap.__plot = plot
-
-  const grouped = {}
-  activeTraits.forEach(t => {
-    const stage = t.stage || 'other'
-    if (!grouped[stage]) grouped[stage] = []
-    grouped[stage].push(t)
-  })
-
-  const openEdit = (trait) => {
-    const obs = obsMap[trait.name]
-    setEditValue(obs?.value ?? calcAutoValue(trait, obsMap) ?? '')
-    setEditTrait(trait)
+  if (plot === undefined) return null
+  if (plot === null) {
+    return <Layout back={() => navigate('/')} title="Plot"><p className="p-4 text-gray-500">Plot not found.</p></Layout>
   }
 
-  const saveEdit = async () => {
-    if (!editTrait) return
-    await upsertObservation(plotId, editTrait.id, editValue)
-    setEditTrait(null)
+  const trial = trials.find(t => t.id === plot.trial_id)
+  const entries = trial.entries ?? []
+  const entry = entries.find(e => e.no === plot.entry_no)
+  const d = plot.derived
+  const allTraitIds = traits.map(t => t.id).join(',')
+
+  const results = [
+    ['Grain yield', d.yieldT, 't/ha', d.yieldEstimated ? 'estimated with 80% shelling, no sample yet' : `at ${trial.std_moisture ?? 15}% moisture`],
+    ['Grain yield', d.yieldMaund, 'maund/acre'],
+    ['Shelling', d.shellingPct, '%'],
+    ['Cob weight (tilay)', d.cobWeight, 'g'],
+    ['Days to anthesis', d.anthesisDays, 'days'],
+    ['Days to silking', d.silkingDays, 'days'],
+    ['Anthesis–silking gap', d.asi, 'days'],
+    ['Ears per plant', d.earsPerPlant],
+    ['Lodging', d.lodgingPct, '%'],
+    ['Stand', d.standPct, '% of full'],
+  ].filter(r => r[1] != null)
+
+  const show = (f, v) => {
+    if (v == null || v === '') return <span className="text-gray-300">—</span>
+    if (f.format === 'date') return fmtDate(v)
+    return <>{v}{f.unit ? <span className="text-gray-400 text-xs"> {f.unit}</span> : ''}</>
   }
 
-  const obsCount = observations.filter(o => activeTraits.some(t => t.id === o.trait_id)).length
+  const saveInfo = async e => {
+    e.preventDefault()
+    const form = new FormData(e.target)
+    await updatePlot(plotId, {
+      name: String(form.get('name')).trim() || plot.name,
+      rep: Number(form.get('rep')) || plot.rep,
+      entry_no: Number(form.get('entry_no')),
+    })
+    setEditing(false)
+    setVersion(v => v + 1)
+  }
 
   return (
-    <Layout
-      back={() => navigate(-1)}
-      title={plot.name}
+    <Layout back={() => navigate(`/trial/${trial.id}`)} title={`Plot ${plot.name}`}
       actions={
-        <button
-          onClick={() => navigate(`/collect/${plot.trial_id}/${plot.id}/0`)}
-          className="text-xs bg-white/20 hover:bg-white/30 px-3 py-1.5 rounded-full font-medium"
-        >
-          Collect
+        <button onClick={() => setEditing(true)} className="px-3 py-1.5 bg-white/20 rounded-lg text-sm font-medium">
+          Change
         </button>
-      }
-    >
-      {/* Plot header */}
+      }>
       <div className="bg-green-700 text-white px-4 pb-4">
-        <div className="text-green-200 text-sm">{plot.variety} · Rep {plot.rep}</div>
-        {plot.area_acres && <div className="text-green-200 text-sm">{plot.area_acres} acres</div>}
-        <div className="mt-2 text-sm">
-          <span className="font-semibold">{obsCount}</span> / {activeTraits.length} traits recorded
-        </div>
-        <div className="mt-2 h-1.5 bg-green-900/40 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-white/70 rounded-full transition-all"
-            style={{ width: activeTraits.length ? `${Math.round(obsCount / activeTraits.length * 100)}%` : '0%' }}
-          />
-        </div>
+        <p className="text-sm text-green-100">
+          Rep {plot.rep} · Entry #{plot.entry_no} {entry?.name ?? ''}{entry?.check ? ' (check)' : ''}
+        </p>
       </div>
 
-      <div className="px-4 py-4 space-y-6">
-        {Object.entries(grouped).map(([stage, stageTraits]) => (
-          <div key={stage}>
-            <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
-              {STAGE_LABELS[stage] || stage}
-            </h3>
-            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-              {stageTraits.map((trait, idx) => {
-                const obs = obsMap[trait.name]
-                const autoVal = trait.auto_calc ? calcAutoValue(trait, obsMap) : null
-                const displayVal = obs?.value ?? autoVal
-                const isAuto = !obs?.value && autoVal
+      <div className="px-4 py-4 space-y-4">
+        <button onClick={() => navigate(`/collect/${trial.id}?traits=${allTraitIds}&plot=${plot.id}`)}
+          className="w-full bg-green-600 text-white font-bold py-3.5 rounded-2xl active:bg-green-700">
+          Record / correct values
+        </button>
 
-                return (
-                  <div
-                    key={trait.id}
-                    onClick={() => !isAuto && openEdit(trait)}
-                    className={`flex items-center justify-between px-4 py-3.5 gap-3 ${
-                      idx < stageTraits.length - 1 ? 'border-b border-gray-100' : ''
-                    } ${!isAuto ? 'cursor-pointer active:bg-gray-50' : ''}`}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium text-gray-800">{trait.name}</div>
-                      {trait.unit && <div className="text-xs text-gray-400">{trait.unit}</div>}
-                    </div>
-                    <div className="shrink-0 text-right">
-                      {displayVal ? (
-                        <span className={`text-sm font-semibold ${isAuto ? 'text-blue-600' : 'text-gray-900'}`}>
-                          {displayVal}{trait.unit && !['text','categorical','date','boolean','photo'].includes(trait.format) ? ` ${trait.unit}` : ''}
-                          {isAuto && <span className="text-xs font-normal text-blue-400 ml-1">(auto)</span>}
-                        </span>
-                      ) : (
-                        <span className="text-sm text-gray-300">—</span>
-                      )}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-
-        {activeTraits.length === 0 && (
-          <div className="text-center py-8 text-gray-400">
-            <p>No traits active for this trial.</p>
-            <button
-              onClick={() => navigate(`/trial/${plot.trial_id}/traits`)}
-              className="mt-3 text-green-600 font-medium text-sm"
-            >
-              Manage Traits →
-            </button>
-          </div>
+        {results.length > 0 && (
+          <section className="bg-white rounded-2xl border border-gray-200 divide-y divide-gray-100">
+            {results.map(([label, value, unit, note], i) => (
+              <div key={i} className="px-4 py-2.5 flex items-baseline gap-3">
+                <span className="flex-1 text-sm text-gray-600">
+                  {label}{note && <span className="block text-xs text-gray-400">{note}</span>}
+                </span>
+                <span className="font-bold text-gray-900 tabular-nums">{value}</span>
+                <span className="w-20 text-xs text-gray-400">{unit ?? ''}</span>
+              </div>
+            ))}
+          </section>
         )}
+
+        <section className="bg-white rounded-2xl border border-gray-200 divide-y divide-gray-100">
+          {FIELDS.map(f => (
+            <div key={f.key} className="px-4 py-2.5 flex items-baseline gap-3">
+              <span className="flex-1 text-sm text-gray-600">{f.name}</span>
+              <span className="text-sm font-semibold text-gray-900 text-right max-w-[60%] break-words">{show(f, plot.values[f.key])}</span>
+            </div>
+          ))}
+        </section>
+
+        <button onClick={() => setConfirmDelete(true)} className="w-full py-3 text-sm text-red-600 font-medium">
+          Delete this plot
+        </button>
       </div>
 
-      <Modal
-        open={!!editTrait}
-        onClose={() => setEditTrait(null)}
-        title={editTrait?.name}
-      >
-        {editTrait && (
-          <div className="space-y-6">
-            <TraitInput trait={editTrait} value={editValue} onChange={setEditValue} />
-            <div className="flex gap-3">
-              <button onClick={() => setEditTrait(null)}
-                className="flex-1 py-3 border border-gray-300 rounded-xl font-medium text-gray-700">
-                Cancel
-              </button>
-              <button onClick={saveEdit}
-                className="flex-1 py-3 bg-green-600 rounded-xl font-semibold text-white">
-                Save
-              </button>
-            </div>
+      <Modal open={editing} onClose={() => setEditing(false)} title="Change plot">
+        <form onSubmit={saveInfo} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="text-sm font-medium text-gray-700">Plot number
+              <input name="name" defaultValue={plot.name} className="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2 text-sm" />
+            </label>
+            <label className="text-sm font-medium text-gray-700">Rep
+              <input name="rep" type="number" min={1} defaultValue={plot.rep} className="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2 text-sm" />
+            </label>
           </div>
-        )}
+          <label className="block text-sm font-medium text-gray-700">Entry grown in this plot
+            <select name="entry_no" defaultValue={plot.entry_no} className="mt-1 w-full border border-gray-300 rounded-xl px-3 py-2 text-sm">
+              {entries.map(e => <option key={e.no} value={e.no}>#{e.no} {e.name}{e.check ? ' (check)' : ''}</option>)}
+            </select>
+          </label>
+          <button type="submit" className="w-full py-2.5 bg-green-600 rounded-xl text-sm font-semibold text-white">Save</button>
+        </form>
+      </Modal>
+
+      <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete plot?">
+        <p className="text-gray-600 mb-4 text-sm">Plot {plot.name} and everything recorded on it will be deleted.</p>
+        <div className="flex gap-3">
+          <button onClick={() => setConfirmDelete(false)} className="flex-1 py-2.5 border border-gray-300 rounded-xl text-sm">Cancel</button>
+          <button onClick={async () => { await deletePlot(plotId); navigate(`/trial/${trial.id}`) }}
+            className="flex-1 py-2.5 bg-red-600 rounded-xl text-sm font-semibold text-white">Delete</button>
+        </div>
       </Modal>
     </Layout>
   )

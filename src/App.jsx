@@ -8,10 +8,9 @@ import Home from './pages/Home'
 import TrialDetail from './pages/TrialDetail'
 import PlotDetail from './pages/PlotDetail'
 import Collect from './pages/Collect'
-import Traits from './pages/Traits'
-import GlobalTraits from './pages/GlobalTraits'
+import PlotSetup from './pages/PlotSetup'
+import Guide from './pages/Guide'
 import Export from './pages/Export'
-import MapView from './pages/MapView'
 import Analysis from './pages/Analysis'
 import Session from './pages/Session'
 
@@ -25,7 +24,7 @@ function ScrollToTop() {
 }
 
 export default function App() {
-  // Load trials + traits once, at the top. Every page needs them, and an
+  // Load trials + fields once, at the top. Every page needs them, and an
   // installed PWA can be reopened or refreshed on any route — not just Home.
   const [ready, setReady] = useState(false)
   useEffect(() => { useStore.getState().init().finally(() => setReady(true)) }, [])
@@ -47,14 +46,13 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/trial/:id" element={<TrialDetail />} />
-        <Route path="/trial/:trialId/traits" element={<Traits />} />
+        <Route path="/trial/:trialId/setup" element={<PlotSetup />} />
         <Route path="/trial/:trialId/export" element={<Export />} />
-        <Route path="/trial/:trialId/map" element={<MapView />} />
         <Route path="/trial/:trialId/analysis" element={<Analysis />} />
         <Route path="/trial/:trialId/record" element={<Session />} />
         <Route path="/plot/:id" element={<PlotDetail />} />
         <Route path="/collect/:trialId" element={<Collect />} />
-        <Route path="/traits" element={<GlobalTraits />} />
+        <Route path="/guide" element={<Guide />} />
       </Routes>
     </HashRouter>
   )

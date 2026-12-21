@@ -1,20 +1,22 @@
 import { create } from 'zustand'
-import { db, resetAndSeed, today } from '../db/index'
+import { db, syncFields, today } from '../db/index'
+import { FIELD_KEYS } from '../db/fields'
 
-export const useStore = create((set, get) => ({
+export const useStore = create((set) => ({
   trials: [],
   plots: [],
   traits: [],
   observations: [],
-  trialTraits: [],
   loading: false,
 
   init: async () => {
-    await resetAndSeed()
-    const [trials, traits] = await Promise.all([
+    await syncFields()
+    const [trials, allTraits] = await Promise.all([
       db.trials.toArray(),
       db.traits.toArray(),
     ])
+    // Only the current fields, in the order of db/fields.js.
+    const traits = FIELD_KEYS.map(k => allTraits.find(t => t.key === k)).filter(Boolean)
     set({ trials, traits })
   },
 
@@ -61,26 +63,32 @@ export const useStore = create((set, get) => ({
     set(s => ({ plots: s.plots.filter(p => p.id !== id) }))
   },
 
-  // Trial Traits
-  loadTrialTraits: async (trial_id) => {
-    const rows = await db.trial_traits.where('trial_id').equals(trial_id).toArray()
-    set({ trialTraits: rows.map(r => r.trait_id) })
-    return rows.map(r => r.trait_id)
-  },
-  toggleTrialTrait: async (trial_id, trait_id) => {
-    const existing = await db.trial_traits.get([trial_id, trait_id])
-    if (existing) {
-      await db.trial_traits.delete([trial_id, trait_id])
-      set(s => ({ trialTraits: s.trialTraits.filter(id => id !== trait_id) }))
-    } else {
-      await db.trial_traits.add({ trial_id, trait_id })
-      set(s => ({ trialTraits: [...s.trialTraits, trait_id] }))
+  /**
+   * Lay out a trial: one plot per entry in every rep. Plot numbers follow the
+   * usual scheme, rep number × 100 + position (Rep 1: 101, 102…; Rep 2: 201…).
+   * With `randomize`, entry order is shuffled within reps 2 and up; Rep 1 stays
+   * in entry order. Change any plot's entry afterwards to match the field.
+   */
+  createPlots: async (trial_id, entryCount, reps, randomize) => {
+    const rows = []
+    for (let rep = 1; rep <= reps; rep++) {
+      const order = Array.from({ length: entryCount }, (_, i) => i + 1)
+      if (randomize && rep > 1) {
+        for (let i = order.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [order[i], order[j]] = [order[j], order[i]]
+        }
+      }
+      order.forEach((entry_no, i) => rows.push({
+        trial_id, rep, entry_no,
+        name: String(rep * 100 + i + 1),
+        sort_order: rep * 1000 + i,
+      }))
     }
-  },
-  setTrialTraits: async (trial_id, trait_ids) => {
-    await db.trial_traits.where('trial_id').equals(trial_id).delete()
-    await db.trial_traits.bulkAdd(trait_ids.map(tid => ({ trial_id, trait_id: tid })))
-    set({ trialTraits: trait_ids })
+    await db.plots.bulkAdd(rows)
+    const plots = await db.plots.where('trial_id').equals(trial_id).toArray()
+    set({ plots })
+    return plots
   },
 
   // Observations
@@ -101,8 +109,8 @@ export const useStore = create((set, get) => ({
    * on a later date creates a new row rather than destroying the earlier reading,
    * so repeated measurements through the season build a history.
    *
-   * value    — the number/text stored (for per-plant traits this is the mean)
-   * readings — individual plant measurements, kept verbatim; null for plot-level traits
+   * value    — the number, date or text stored
+   * readings — individual readings from older builds; null now (one value per plot)
    * status   — 'recorded' | 'na'  ('na' = checked, genuinely not available)
    */
   saveObservation: async ({ plot_id, trait_id, value, readings = null, status = 'recorded', notes = '', date }) => {
@@ -112,7 +120,7 @@ export const useStore = create((set, get) => ({
     const row = { plot_id, trait_id, value: String(value ?? ''), readings, status, notes, observed_on: on }
 
     // Look up and write inside ONE read-write transaction. Collect saves on every
-    // keystroke and every "+" tap; as separate steps, a second quick save could
+    // keystroke; as separate steps, a second quick save could
     // look before the first had written, miss the row, and insert a duplicate
     // for the same plot/trait/day. IndexedDB runs overlapping read-write
     // transactions one after another, so each save now sees the previous one.
@@ -140,22 +148,5 @@ export const useStore = create((set, get) => ({
     }
     set(s => ({ observations: [...s.observations.filter(o => o.id !== obs.id), obs] }))
     return obs
-  },
-
-  // Back-compat wrapper for the plot-detail edit path.
-  upsertObservation: async (plot_id, trait_id, value, notes = '') =>
-    get().saveObservation({ plot_id, trait_id, value, notes }),
-
-  // Weather notes
-  loadWeatherNotes: async (trial_id) => {
-    return db.weather_notes.where('trial_id').equals(trial_id).toArray()
-  },
-  upsertWeatherNote: async (trial_id, date, notes) => {
-    const existing = await db.weather_notes.where({ trial_id, date }).first()
-    if (existing) {
-      await db.weather_notes.update(existing.id, { notes })
-    } else {
-      await db.weather_notes.add({ trial_id, date, notes })
-    }
   },
 }))

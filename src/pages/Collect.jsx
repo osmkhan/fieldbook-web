@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore'
-import { db, today, meanOf } from '../db/index'
+import { db, today } from '../db/index'
+import { daysBetween } from '../lib/calc'
 
 /**
  * Collect — one plot at a time, showing only the traits chosen for this session.
  *
- * Navigation is plot-major: the trait set is fixed for the session, so the only
+ * Navigation is plot-major: the field set is fixed for the session, so the only
  * movement is between plots. Everything autosaves to IndexedDB on change.
+ * `?plot=<id>` opens at that plot (used by a plot's Edit button).
  */
 export default function Collect() {
   const { trialId } = useParams()
@@ -19,28 +21,33 @@ export default function Collect() {
   const trial = trials.find(t => t.id === tid)
   const traitIds = (params.get('traits') ?? '').split(',').filter(Boolean).map(Number)
 
-  const [plotIdx, setPlotIdx] = useState(0)
-  const [values, setValues] = useState({})     // traitId -> { value, readings, status }
+  const startPlot = Number(params.get('plot'))
+  const [pickedIdx, setPlotIdx] = useState(null)   // null until the user moves
+  const [values, setValues] = useState({})     // traitId -> { value, status }
   const [previous, setPrevious] = useState({}) // traitId -> last observation from an earlier date
   const [loadedFor, setLoadedFor] = useState(null) // plot id that `values` / `previous` belong to
   const [doneCount, setDoneCount] = useState(0)
 
   useEffect(() => { loadPlots(tid) }, [tid])
 
-  // Each plot opens at its first trait. <body> is the scroll container (see
-  // index.css) and would otherwise keep the previous plot's scroll position.
-  useEffect(() => { document.body.scrollTo(0, 0) }, [plotIdx])
 
   const trialPlots = useMemo(
     () => plots.filter(p => p.trial_id === tid)
                .sort((a, b) => (a.sort_order ?? a.id) - (b.sort_order ?? b.id)),
     [plots, tid]
   )
+  // Opened from a plot's "Record / correct" button: start at that plot.
+  const plotIdx = pickedIdx ?? Math.max(0, trialPlots.findIndex(p => p.id === startPlot))
+
   const sessionTraits = useMemo(
     () => traitIds.map(id => traits.find(t => t.id === id)).filter(Boolean),
     [traits, params.get('traits')]
   )
   const plot = trialPlots[plotIdx]
+
+  // Each plot opens at its first field. <body> is the scroll container (see
+  // index.css) and would otherwise keep the previous plot's scroll position.
+  useEffect(() => { document.body.scrollTo(0, 0) }, [plotIdx])
 
   // Load today's values + the most recent earlier reading for context.
   useEffect(() => {
@@ -54,7 +61,7 @@ export default function Collect() {
       for (const id of traitIds) {
         const mine = rows.filter(r => r.trait_id === id)
         const todays = mine.find(r => r.observed_on === t)
-        if (todays) cur[id] = { value: todays.value, readings: todays.readings, status: todays.status }
+        if (todays) cur[id] = { value: todays.value, status: todays.status }
         const earlier = mine.filter(r => r.observed_on !== t).sort((a, b) => b.observed_on.localeCompare(a.observed_on))[0]
         if (earlier) prev[id] = earlier
       }
@@ -82,14 +89,10 @@ export default function Collect() {
   const save = useCallback(async (trait, patch) => {
     const next = { ...(values[trait.id] ?? {}), ...patch }
     setValues(v => ({ ...v, [trait.id]: next }))
-    const value = trait.per_plant && next.readings?.length
-      ? String(meanOf(next.readings) ?? '')
-      : (next.value ?? '')
     await useStore.getState().saveObservation({
       plot_id: plot.id,
       trait_id: trait.id,
-      value,
-      readings: trait.per_plant ? (next.readings ?? null) : null,
+      value: next.value ?? '',
       status: next.status ?? 'recorded',
     })
     refreshProgress()
@@ -105,8 +108,9 @@ export default function Collect() {
   // Inputs wait until this plot's saved values have loaded. Right after "Next
   // plot", `values` still holds the previous plot's entries, and the load would
   // overwrite anything entered before it finished — a quick first reading was
-  // lost, or saved on top of the previous plot's readings.
+  // lost, or saved on top of the previous plot's values.
   const ready = loadedFor === plot.id
+  const entry = (trial.entries ?? []).find(e => e.no === plot.entry_no)
 
   return (
     <div className="min-h-[100svh] flex flex-col bg-gray-50">
@@ -122,7 +126,8 @@ export default function Collect() {
           <div className="flex-1 min-w-0">
             <h1 className="text-3xl font-extrabold leading-tight truncate">{plot.name || `Plot ${plotIdx + 1}`}</h1>
             <p className="text-sm text-green-100 truncate">
-              {plot.variety || 'No variety'}{plot.rep ? ` · Rep ${plot.rep}` : ''}
+              Entry {plot.entry_no}{entry ? ` · ${entry.name}` : ''}{entry?.check ? ' (check)' : ''}
+              {plot.rep ? ` · Rep ${plot.rep}` : ''}
             </p>
           </div>
           <div className="text-right shrink-0">
@@ -141,10 +146,10 @@ export default function Collect() {
         <fieldset disabled={!ready} className="space-y-3 min-w-0">
           {sessionTraits.map(trait => (
             <TraitCard
-              // Keyed per plot too, so a number typed but not yet added with "+"
-              // is cleared on "Next plot" instead of carrying over to the next plot.
+              // Keyed per plot too, so each plot's card starts fresh.
               key={`${plot.id}:${trait.id}`}
               trait={trait}
+              trial={trial}
               state={ready ? values[trait.id] : undefined}
               previous={ready ? previous[trait.id] : undefined}
               onChange={patch => save(trait, patch)}
@@ -156,14 +161,14 @@ export default function Collect() {
       {/* Navigation — thumb zone */}
       <footer className="sticky bottom-0 bg-white border-t border-gray-200 px-3 py-3 flex gap-3 safe-bottom">
         <button
-          onClick={() => setPlotIdx(i => Math.max(0, i - 1))}
+          onClick={() => setPlotIdx(Math.max(0, plotIdx - 1))}
           disabled={plotIdx === 0}
           className="w-28 py-4 rounded-2xl bg-gray-100 disabled:opacity-40 text-gray-700 font-bold text-base active:bg-gray-200"
         >
           ← Back
         </button>
         <button
-          onClick={() => isLast ? navigate(`/trial/${trialId}`) : setPlotIdx(i => i + 1)}
+          onClick={() => isLast ? navigate(`/trial/${trialId}`) : setPlotIdx(plotIdx + 1)}
           className="flex-1 py-4 rounded-2xl bg-green-600 text-white font-bold text-lg active:bg-green-700"
         >
           {isLast ? 'Finish' : 'Next plot →'}
@@ -191,10 +196,11 @@ function Shell({ onBack, msg }) {
 
 /* ------------------------------------------------------------------ */
 
-function TraitCard({ trait, state, previous, onChange }) {
+function TraitCard({ trait, trial, state, previous, onChange }) {
   const isNA = state?.status === 'na'
+  const isNumber = trait.format === 'numeric' || trait.format === 'integer'
   const outOfRange =
-    trait.format === 'numeric' && state?.value !== '' && state?.value != null &&
+    isNumber && state?.value !== '' && state?.value != null &&
     ((trait.min != null && Number(state.value) < trait.min) ||
      (trait.max != null && Number(state.value) > trait.max))
 
@@ -214,9 +220,12 @@ function TraitCard({ trait, state, previous, onChange }) {
 
       {!isNA && (
         <div className="px-4 pb-3">
-          {trait.per_plant
-            ? <ReadingsInput trait={trait} state={state} onChange={onChange} />
-            : <SingleInput   trait={trait} state={state} onChange={onChange} />}
+          <SingleInput trait={trait} state={state} onChange={onChange} />
+          {trait.format === 'date' && state?.value && trial.sowing_date && (
+            <p className="mt-2 text-sm text-gray-600">
+              Day <b>{daysBetween(trial.sowing_date, state.value)}</b> after sowing
+            </p>
+          )}
           {outOfRange && (
             <p className="mt-2 text-xs text-red-600 font-medium">
               Outside the usual range ({trait.min ?? '–'}–{trait.max ?? '–'} {trait.unit}). Saved anyway.
@@ -229,7 +238,7 @@ function TraitCard({ trait, state, previous, onChange }) {
         <button
           onClick={() => onChange(isNA
             ? { status: 'recorded' }
-            : { status: 'na', value: 'NA', readings: null })}
+            : { status: 'na', value: 'NA' })}
           className={`px-4 py-2 rounded-xl text-sm font-bold ${
             isNA ? 'bg-gray-700 text-white' : 'bg-white border-2 border-gray-300 text-gray-600 active:bg-gray-100'
           }`}
@@ -246,24 +255,6 @@ function TraitCard({ trait, state, previous, onChange }) {
 
 function SingleInput({ trait, state, onChange }) {
   const v = state?.value ?? ''
-
-  if (trait.format === 'categorical') {
-    return (
-      <div className="flex flex-wrap gap-2">
-        {trait.categories.map(c => (
-          <button
-            key={c}
-            onClick={() => onChange({ value: v === c ? '' : c })}
-            className={`px-4 py-3 rounded-xl text-base font-semibold border-2 ${
-              v === c ? 'bg-green-600 border-green-600 text-white' : 'bg-white border-gray-300 text-gray-700 active:bg-gray-50'
-            }`}
-          >
-            {c}
-          </button>
-        ))}
-      </div>
-    )
-  }
 
   if (trait.format === 'date') {
     return (
@@ -294,71 +285,13 @@ function SingleInput({ trait, state, onChange }) {
     )
   }
 
-  // numeric
+  // numeric / integer
   return (
     <input
-      type="number" inputMode="decimal" value={v}
+      type="number" inputMode={trait.format === 'integer' ? 'numeric' : 'decimal'} step="any" value={v}
       onChange={e => onChange({ value: e.target.value })}
       placeholder="—"
       className="w-full border-2 border-gray-300 rounded-xl px-4 py-4 text-3xl font-bold tabular-nums text-center focus:border-green-600 outline-none"
     />
-  )
-}
-
-/** Per-plant traits: keep every individual reading, show the running mean. */
-function ReadingsInput({ trait, state, onChange }) {
-  const readings = state?.readings ?? []
-  const [draft, setDraft] = useState('')
-
-  const add = () => {
-    const n = parseFloat(draft)
-    if (isNaN(n)) return
-    onChange({ readings: [...readings, n] })
-    setDraft('')
-  }
-  const remove = i => onChange({ readings: readings.filter((_, j) => j !== i) })
-
-  const mean = meanOf(readings)
-
-  return (
-    <div>
-      {readings.length > 0 && (
-        <div className="flex flex-wrap gap-2 mb-2.5">
-          {readings.map((r, i) => (
-            <button
-              key={i} onClick={() => remove(i)}
-              className="px-3 py-2 rounded-lg bg-green-50 border-2 border-green-200 text-green-900 font-bold tabular-nums text-base flex items-center gap-1.5 active:bg-green-100"
-            >
-              {r}
-              <span className="text-green-400 text-lg leading-none">×</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="flex gap-2">
-        <input
-          type="number" inputMode="decimal" value={draft}
-          onChange={e => setDraft(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add() } }}
-          placeholder={`Plant ${readings.length + 1}`}
-          className="flex-1 min-w-0 border-2 border-gray-300 rounded-xl px-3 py-3.5 text-2xl font-bold tabular-nums text-center focus:border-green-600 outline-none"
-        />
-        <button
-          onClick={add} disabled={draft === ''}
-          className="w-16 shrink-0 rounded-xl bg-green-600 disabled:bg-gray-300 text-white text-3xl font-bold active:bg-green-700"
-          aria-label="Add reading"
-        >
-          +
-        </button>
-      </div>
-
-      <p className="mt-2 text-sm text-gray-600">
-        {readings.length === 0
-          ? <span className="text-gray-400">Measure a few plants and add each one.</span>
-          : <>Average <span className="font-bold text-gray-900 text-base">{mean}</span>
-             {trait.unit ? ` ${trait.unit}` : ''} · {readings.length} plant{readings.length === 1 ? '' : 's'}</>}
-      </p>
-    </div>
   )
 }

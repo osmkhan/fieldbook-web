@@ -3,87 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore'
 import Layout from '../components/Layout'
 import Modal from '../components/Modal'
-
-const SEASONS = ['kharif', 'rabi', 'summer', 'spring', 'fall', 'winter']
-const CROPS = ['corn', 'wheat', 'cotton', 'rice', 'sorghum', 'other']
-
-function TrialForm({ initial, onSave, onCancel }) {
-  const [form, setForm] = useState(initial || {
-    name: '', crop: 'corn', season: 'kharif',
-    year: new Date().getFullYear(), notes: '',
-  })
-  const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
-
-  return (
-    <form onSubmit={e => { e.preventDefault(); onSave(form) }} className="space-y-4">
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Trial Name *</label>
-        <input
-          required
-          value={form.name}
-          onChange={e => set('name', e.target.value)}
-          placeholder="e.g. Corn Trial Kharif 2025"
-          className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Crop</label>
-          <select
-            value={form.crop}
-            onChange={e => set('crop', e.target.value)}
-            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-          >
-            {CROPS.map(c => <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1)}</option>)}
-          </select>
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Season</label>
-          <select
-            value={form.season}
-            onChange={e => set('season', e.target.value)}
-            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-          >
-            {SEASONS.map(s => <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>)}
-          </select>
-        </div>
-      </div>
-
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Year</label>
-        <input
-          type="number"
-          value={form.year}
-          onChange={e => set('year', parseInt(e.target.value))}
-          min={2000} max={2100}
-          className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-        />
-      </div>
-
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Notes</label>
-        <textarea
-          value={form.notes}
-          onChange={e => set('notes', e.target.value)}
-          rows={2}
-          className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500 resize-none"
-        />
-      </div>
-
-      <div className="flex gap-3 pt-2">
-        <button type="button" onClick={onCancel}
-          className="flex-1 py-2.5 border border-gray-300 rounded-xl text-sm font-medium text-gray-700">
-          Cancel
-        </button>
-        <button type="submit"
-          className="flex-1 py-2.5 bg-green-600 rounded-xl text-sm font-semibold text-white">
-          {initial ? 'Save Changes' : 'Create Trial'}
-        </button>
-      </div>
-    </form>
-  )
-}
+import TrialForm from '../components/TrialForm'
+import { seasonLabel } from '../lib/calc'
 
 export default function Home() {
   const navigate = useNavigate()
@@ -124,7 +45,7 @@ export default function Home() {
             <p className="text-gray-500 mb-6 text-sm">Tap + to create your first trial</p>
             <button onClick={() => setShowAdd(true)}
               className="bg-green-600 text-white px-6 py-3 rounded-xl font-semibold">
-              New Trial
+              New trial
             </button>
           </div>
         ) : (
@@ -142,8 +63,8 @@ export default function Home() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-gray-900 truncate">{trial.name}</div>
-                  <div className="text-sm text-gray-500 mt-0.5">
-                    {trial.crop} · {trial.season} {trial.year}
+                  <div className="text-sm text-gray-500 mt-0.5 ">
+                    {[seasonLabel(trial), trial.site].filter(Boolean).join(' · ')}
                   </div>
                 </div>
                 <button
@@ -160,7 +81,7 @@ export default function Home() {
         )}
       </div>
 
-      <Modal open={showAdd} onClose={() => setShowAdd(false)} title="New Trial">
+      <Modal open={showAdd} onClose={() => setShowAdd(false)} title="New trial">
         <TrialForm onSave={handleAdd} onCancel={() => setShowAdd(false)} />
       </Modal>
 

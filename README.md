@@ -1,7 +1,7 @@
-# FieldBook — Corn Trials
+# FieldBook — Maize hybrid yield trials
 
-A phone app for recording corn variety trial data in the field. Replaces the paper
-logbook. Works offline; installs to the home screen.
+A phone app for recording Data Agro's maize hybrid yield trials in the field,
+replacing the paper sheets. Works offline and installs to the home screen.
 
 **Open it:** https://osmkhan.github.io/fieldbook-web/
 
@@ -13,18 +13,29 @@ logbook. Works offline; installs to the home screen.
 
 ## How it works
 
-Data collection is organised around a **session**: you pick the two or three traits
-you're recording on this trip, then walk the plots with only those on screen. Picking
-a single trait gives you one pass across every plot; picking several gives you
-everything at one plot before moving on — the choice decides, nothing is hardcoded.
+1. **New trial:** season, site, sowing date and plot layout (rows, row length,
+   row and plant spacing). The layout gives each plot's area and full stand.
+2. **Set up plots:** list the hybrids once and mark the checks. The app lays out
+   every rep as Rep 1 = 101, 102… and Rep 2 = 201… (optionally randomised from
+   Rep 2 on).
+3. **Record:** pick the fields for this round and walk the plots. "Due now" is
+   suggested from days since sowing, or days since harvest once harvested.
+4. **Results:** hybrids are ranked by grain yield (t/ha and maund/acre) against
+   the checks.
 
-- **Per-plant traits** (plant height, ear height, ear length, ear diameter, kernel
-  rows, ears per plant) keep every individual plant reading alongside the mean, so
-  sample size and spread survive into the export.
-- **Repeat measurements** are kept per date, so measuring height through the season
-  builds a growth curve instead of overwriting the previous number.
-- **NA** is recorded distinctly from not-yet-measured.
-- Traits due at the current growth stage are suggested from days after planting.
+One value per plot, eleven fields in season order: anthesis and silking dates;
+plant and ear height; lodged plants; plants and ears harvested; field weight,
+grain moisture and a shelling sample (ear and grain weight), taken 10–20 days
+after harvest; plus a remark. The field definitions are in `src/db/fields.js`.
+
+The app calculates the rest (`src/lib/calc.js`):
+- days to anthesis and silking, and the gap between them;
+- shelling % and cob weight;
+- ears per plant, lodging % and stand %;
+- yield corrected to a standard moisture (15% by default), using each plot's
+  own shelling sample rather than an assumed 80%.
+
+NA is recorded separately from "not measured yet".
 
 ## Where the data lives
 

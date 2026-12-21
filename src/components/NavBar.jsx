@@ -1,4 +1,4 @@
-import { NavLink, useParams } from 'react-router-dom'
+import { NavLink } from 'react-router-dom'
 
 const tabs = [
   {
@@ -13,8 +13,8 @@ const tabs = [
     ),
   },
   {
-    to: '/traits',
-    label: 'Traits',
+    to: '/guide',
+    label: 'Guide',
     end: false,
     icon: (
       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">

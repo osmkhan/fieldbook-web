@@ -1,193 +1,99 @@
 import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { useStore } from '../store/useStore'
-import { db } from '../db/index'
-import Layout from '../components/Layout'
 import * as XLSX from 'xlsx'
-import Papa from 'papaparse'
+import { useStore } from '../store/useStore'
+import { plotsWithValues } from '../db/index'
+import { FIELDS } from '../db/fields'
+import { entrySummary } from '../lib/calc'
+import Layout from '../components/Layout'
 
-async function buildRows(trialId) {
-  const trial = await db.trials.get(trialId)
-  const plots = await db.plots.where('trial_id').equals(trialId).toArray()
-  const plotIds = plots.map(p => p.id)
-  const observations = await db.observations.where('plot_id').anyOf(plotIds).toArray()
-  const traitIds = [...new Set(observations.map(o => o.trait_id))]
-  const traitsList = await db.traits.where('id').anyOf(traitIds).toArray()
-  const traitMap = Object.fromEntries(traitsList.map(t => [t.id, t]))
-  const plotMap = Object.fromEntries(plots.map(p => [p.id, p]))
-
-  return observations.map(obs => {
-    const plot = plotMap[obs.plot_id]
-    const trait = traitMap[obs.trait_id]
-    return {
-      // Date is part of the key — the same trait can be measured on several dates.
-      unique_id: `${trial.name}_${plot?.name}_${trait?.name}_${obs.observed_on}`,
-      trial: trial.name,
-      variety: plot?.variety ?? '',
-      rep: plot?.rep ?? '',
-      plot: plot?.name ?? '',
-      trait: trait?.name ?? '',
-      format: trait?.format ?? '',
-      unit: trait?.unit ?? '',
-      value: obs.value,
-      // Individual plant readings are preserved so the mean can be recomputed
-      // or re-analysed later; blank for plot-level traits.
-      n_plants: obs.readings?.length ?? '',
-      readings: obs.readings?.join(' ') ?? '',
-      status: obs.status ?? 'recorded',
-      observed_on: obs.observed_on,
-      lat: plot?.lat ?? '',
-      lng: plot?.lng ?? '',
-      notes: obs.notes ?? '',
+/** One row per plot: recorded values, then what the app worked out. */
+function plotRows(trial, plots) {
+  const entry = Object.fromEntries((trial.entries ?? []).map(e => [e.no, e]))
+  return plots.map(p => {
+    const row = {
+      Rep: p.rep, Plot: p.name, Entry: p.entry_no,
+      Hybrid: entry[p.entry_no]?.name ?? '', Check: entry[p.entry_no]?.check ? 'yes' : '',
     }
+    for (const f of FIELDS) row[f.unit ? `${f.name} (${f.unit})` : f.name] = p.values[f.key] ?? ''
+    const d = p.derived
+    Object.assign(row, {
+      'Days to anthesis': d.anthesisDays ?? '',
+      'Days to silking': d.silkingDays ?? '',
+      'ASI (days)': d.asi ?? '',
+      'Shelling (%)': d.shellingPct ?? '',
+      'Cob weight (g)': d.cobWeight ?? '',
+      'Ears per plant': d.earsPerPlant ?? '',
+      'Lodging (%)': d.lodgingPct ?? '',
+      'Stand (% of full)': d.standPct ?? '',
+      [`Yield (t/ha @${trial.std_moisture ?? 15}%)`]: d.yieldT ?? '',
+      'Yield (maund/acre)': d.yieldMaund ?? '',
+      'Yield estimated (no shelling sample)': d.yieldEstimated ? 'yes' : '',
+    })
+    return row
   })
 }
 
-async function buildSummaryMatrix(trialId) {
-  const plots = await db.plots.where('trial_id').equals(trialId).toArray()
-  const plotIds = plots.map(p => p.id)
-  const observations = await db.observations.where('plot_id').anyOf(plotIds).toArray()
-  const traitIds = [...new Set(observations.map(o => o.trait_id))]
-  const traitsList = await db.traits.where('id').anyOf(traitIds).toArray()
-  const traitMap = Object.fromEntries(traitsList.map(t => [t.id, t]))
-
-  // Oldest first so the latest reading wins in the summary matrix.
-  const obsIndex = {}
-  ;[...observations]
-    .sort((a, b) => (a.observed_on ?? '').localeCompare(b.observed_on ?? ''))
-    .forEach(o => { obsIndex[`${o.plot_id}_${o.trait_id}`] = o.value })
-
-  const header = ['Plot', 'Variety', 'Rep', ...traitsList.map(t => t.name)]
-  const rows = plots.map(plot => [
-    plot.name,
-    plot.variety,
-    plot.rep,
-    ...traitsList.map(t => obsIndex[`${plot.id}_${t.id}`] ?? ''),
-  ])
-  return [header, ...rows]
+function resultRows(trial, plots) {
+  const { rows } = entrySummary(plots, trial.entries ?? [])
+  return rows.map((r, i) => ({
+    Rank: r.yieldT != null ? i + 1 : '', Entry: r.no, Hybrid: r.name, Check: r.check ? 'yes' : '',
+    [`Yield (t/ha @${trial.std_moisture ?? 15}%)`]: r.yieldT ?? '', 'Yield (maund/acre)': r.yieldMaund ?? '',
+    '% of checks': r.vsCheck ?? '', 'Reps weighed': r.reps, 'Moisture (%)': r.moisture ?? '',
+    'Days to anthesis': r.anthesisDays ?? '', 'Days to silking': r.silkingDays ?? '', 'ASI (days)': r.asi ?? '',
+    'Plant height (cm)': r.plantHeight ?? '', 'Ear height (cm)': r.earHeight ?? '', 'Lodging (%)': r.lodgingPct ?? '',
+    'Ears per plant': r.earsPerPlant ?? '', 'Shelling (%)': r.shellingPct ?? '',
+  }))
 }
+
+const fileBase = trial => `${trial.name}`.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().replace(/\s+/g, '_') || 'trial'
 
 export default function Export() {
   const { trialId } = useParams()
   const navigate = useNavigate()
   const { trials } = useStore()
-  const [exporting, setExporting] = useState(false)
-  const [done, setDone] = useState(null)
-
   const trial = trials.find(t => t.id === parseInt(trialId))
-  const slug = trial?.name.replace(/\s+/g, '_') ?? 'trial'
+  const [busy, setBusy] = useState(false)
 
-  const exportCSV = async () => {
-    setExporting(true)
-    try {
-      const rows = await buildRows(parseInt(trialId))
-      const csv = Papa.unparse(rows)
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${slug}_export.csv`
-      a.click()
-      URL.revokeObjectURL(url)
-      setDone('csv')
-    } finally {
-      setExporting(false)
-    }
+  if (!trial) return <Layout back={() => navigate('/')} title="Export"><p className="p-4 text-gray-500">Trial not found.</p></Layout>
+
+  const excel = async () => {
+    setBusy(true)
+    const plots = await plotsWithValues(trial)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resultRows(trial, plots)), 'Results')
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(plotRows(trial, plots)), 'Plots')
+    XLSX.writeFile(wb, `${fileBase(trial)}.xlsx`)
+    setBusy(false)
   }
 
-  const exportXLSX = async () => {
-    setExporting(true)
-    try {
-      const rows = await buildRows(parseInt(trialId))
-      const summaryMatrix = await buildSummaryMatrix(parseInt(trialId))
-
-      const wb = XLSX.utils.book_new()
-
-      // Summary sheet (variety × trait matrix)
-      const summaryWS = XLSX.utils.aoa_to_sheet(summaryMatrix)
-      XLSX.utils.book_append_sheet(wb, summaryWS, 'Summary')
-
-      // Raw observations sheet
-      if (rows.length > 0) {
-        const rawWS = XLSX.utils.json_to_sheet(rows)
-        XLSX.utils.book_append_sheet(wb, rawWS, 'Raw Observations')
-      }
-
-      // Per-trait sheets
-      const traitGroups = {}
-      rows.forEach(r => {
-        if (!traitGroups[r.trait]) traitGroups[r.trait] = []
-        traitGroups[r.trait].push(r)
-      })
-      Object.entries(traitGroups).forEach(([traitName, traitRows]) => {
-        const name = traitName.slice(0, 31) // Excel sheet name limit
-        const ws = XLSX.utils.json_to_sheet(traitRows)
-        XLSX.utils.book_append_sheet(wb, ws, name)
-      })
-
-      XLSX.writeFile(wb, `${slug}_export.xlsx`)
-      setDone('xlsx')
-    } finally {
-      setExporting(false)
-    }
+  const csv = async () => {
+    setBusy(true)
+    const plots = await plotsWithValues(trial)
+    const ws = XLSX.utils.json_to_sheet(plotRows(trial, plots))
+    const blob = new Blob(['\ufeff' + XLSX.utils.sheet_to_csv(ws)], { type: 'text/csv;charset=utf-8' })
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${fileBase(trial)}_plots.csv` })
+    a.click()
+    URL.revokeObjectURL(a.href)
+    setBusy(false)
   }
 
   return (
-    <Layout back={() => navigate(-1)} title="Export Data">
-      <div className="px-4 py-6 space-y-4">
-        <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5">
-          <h2 className="font-semibold text-gray-900 mb-1">{trial?.name}</h2>
-          <p className="text-sm text-gray-500 mb-4">
-            Export all observations for this trial. CSV is compatible with Field Book's standard format.
-          </p>
-
-          <div className="space-y-3">
-            <button
-              onClick={exportCSV}
-              disabled={exporting}
-              className="w-full flex items-center gap-4 p-4 border-2 border-green-200 hover:border-green-500 rounded-2xl text-left transition-colors disabled:opacity-50"
-            >
-              <div className="w-12 h-12 bg-green-100 rounded-xl flex items-center justify-center shrink-0">
-                <svg className="w-6 h-6 text-green-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-semibold text-gray-900">Export as CSV</div>
-                <div className="text-sm text-gray-500">Field Book compatible · R-script ready</div>
-              </div>
-              {done === 'csv' && <span className="ml-auto text-green-600 text-sm font-medium">✓ Done</span>}
-            </button>
-
-            <button
-              onClick={exportXLSX}
-              disabled={exporting}
-              className="w-full flex items-center gap-4 p-4 border-2 border-blue-200 hover:border-blue-500 rounded-2xl text-left transition-colors disabled:opacity-50"
-            >
-              <div className="w-12 h-12 bg-blue-100 rounded-xl flex items-center justify-center shrink-0">
-                <svg className="w-6 h-6 text-blue-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                    d="M3 10h18M3 14h18m-9-4v8m-7 0h14a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-semibold text-gray-900">Export as Excel</div>
-                <div className="text-sm text-gray-500">Summary sheet + one sheet per trait</div>
-              </div>
-              {done === 'xlsx' && <span className="ml-auto text-blue-600 text-sm font-medium">✓ Done</span>}
-            </button>
-          </div>
-        </div>
-
-        {/* Column info */}
-        <div className="bg-gray-50 rounded-2xl border border-gray-100 p-4">
-          <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">CSV Columns</h3>
-          <div className="text-xs text-gray-600 font-mono space-y-0.5">
-            <div>unique_id · trial · variety · rep · plot</div>
-            <div>trait · value · observed_on · lat · lng</div>
-          </div>
-        </div>
+    <Layout back={() => navigate(`/trial/${trial.id}`)} title="Export">
+      <div className="px-4 py-4 space-y-3">
+        <p className="text-sm text-gray-600">
+          The data lives only on this phone. Export it regularly, and always before clearing the browser or changing phones.
+        </p>
+        <button onClick={excel} disabled={busy}
+          className="w-full text-left bg-white border border-gray-200 rounded-2xl p-4 active:bg-gray-50 disabled:opacity-50">
+          <span className="block font-semibold text-gray-900">Export as Excel</span>
+          <span className="block text-xs text-gray-500 mt-0.5">Results sheet (hybrids ranked by yield) and Plots sheet (every plot, every value)</span>
+        </button>
+        <button onClick={csv} disabled={busy}
+          className="w-full text-left bg-white border border-gray-200 rounded-2xl p-4 active:bg-gray-50 disabled:opacity-50">
+          <span className="block font-semibold text-gray-900">Export as CSV</span>
+          <span className="block text-xs text-gray-500 mt-0.5">Plots only, one row per plot</span>
+        </button>
       </div>
     </Layout>
   )
