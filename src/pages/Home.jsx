@@ -5,13 +5,12 @@ import Layout from '../components/Layout'
 import Modal from '../components/Modal'
 
 const SEASONS = ['kharif', 'rabi', 'summer', 'spring', 'fall', 'winter']
-const DESIGNS = ['RCBD', 'CRD', 'Alpha-lattice', 'Augmented', 'Other']
 const CROPS = ['corn', 'wheat', 'cotton', 'rice', 'sorghum', 'other']
 
 function TrialForm({ initial, onSave, onCancel }) {
   const [form, setForm] = useState(initial || {
     name: '', crop: 'corn', season: 'kharif',
-    year: new Date().getFullYear(), design_type: 'RCBD', notes: '',
+    year: new Date().getFullYear(), notes: '',
   })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
@@ -51,27 +50,15 @@ function TrialForm({ initial, onSave, onCancel }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Year</label>
-          <input
-            type="number"
-            value={form.year}
-            onChange={e => set('year', parseInt(e.target.value))}
-            min={2000} max={2100}
-            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-          />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Design</label>
-          <select
-            value={form.design_type}
-            onChange={e => set('design_type', e.target.value)}
-            className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
-          >
-            {DESIGNS.map(d => <option key={d} value={d}>{d}</option>)}
-          </select>
-        </div>
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">Year</label>
+        <input
+          type="number"
+          value={form.year}
+          onChange={e => set('year', parseInt(e.target.value))}
+          min={2000} max={2100}
+          className="w-full border border-gray-300 rounded-xl px-3 py-2 text-sm outline-none focus:border-green-500"
+        />
       </div>
 
       <div>
@@ -157,7 +144,6 @@ export default function Home() {
                   <div className="font-semibold text-gray-900 truncate">{trial.name}</div>
                   <div className="text-sm text-gray-500 mt-0.5">
                     {trial.crop} · {trial.season} {trial.year}
-                    {trial.design_type && ` · ${trial.design_type}`}
                   </div>
                 </div>
                 <button

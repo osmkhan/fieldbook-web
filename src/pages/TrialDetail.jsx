@@ -173,7 +173,7 @@ export default function TrialDetail() {
       {/* Trial summary */}
       <div className="bg-green-700 text-white px-4 pb-4 -mt-0">
         <div className="text-sm text-green-200">
-          {trial.crop} · {trial.season} {trial.year} · {trial.design_type}
+          {trial.crop} · {trial.season} {trial.year}
         </div>
         <div className="mt-2 text-sm">
           <span className="font-semibold">{trialPlots.length}</span> plots ·{' '}
